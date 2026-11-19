@@ -1,0 +1,6 @@
+{
+  "name": "Nova AI",
+  "description": "A responsive AI workspace and custom chatbot platform with curated bots, multi-chat history, and live theme customization.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
