@@ -1,6 +1,7 @@
 import {
   EpisodeFormat,
   ManhwaCharacter,
+  ManhwaEpisode,
   ManhwaGenre,
   ManhwaSeries,
   RedditChannel,
@@ -397,4 +398,53 @@ export function validateSocialHandle(input: {
     };
   }
 }
+
+export function upsertById<T extends { id: string }>(
+  list: T[],
+  item: T,
+  prepend = true
+): T[] {
+  const exists = list.some((entry) => entry.id === item.id);
+  if (exists) {
+    return list.map((entry) => (entry.id === item.id ? item : entry));
+  }
+  return prepend ? [item, ...list] : [...list, item];
+}
+
+export function mergeEpisodeIntoSeries(
+  seriesList: ManhwaSeries[],
+  seriesId: string,
+  episode: ManhwaEpisode
+): ManhwaSeries[] {
+  return seriesList.map((series) => {
+    if (series.id !== seriesId) return series;
+    return {
+      ...series,
+      episodes: upsertById(series.episodes, episode, false),
+    };
+  });
+}
+
+function applyVotesToCommentTree(
+  comments: RedditComment[],
+  localVoteMap: Record<string, VoteDirection>
+): RedditComment[] {
+  return comments.map((comment) => ({
+    ...comment,
+    userVote: localVoteMap[comment.id] ?? 0,
+    replies: applyVotesToCommentTree(comment.replies, localVoteMap),
+  }));
+}
+
+export function applyLocalVotesToPosts(
+  posts: RedditPost[],
+  localVoteMap: Record<string, VoteDirection>
+): RedditPost[] {
+  return posts.map((post) => ({
+    ...post,
+    userVote: localVoteMap[post.id] ?? 0,
+    comments: applyVotesToCommentTree(post.comments, localVoteMap),
+  }));
+}
+
 

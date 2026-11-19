@@ -1,9 +1,8 @@
 import { useState } from 'react';
-import { Menu, Moon, Palette, Search, Sun, Upload, X } from 'lucide-react';
+import { Menu, Moon, Palette, Sun, Upload, X } from 'lucide-react';
 import { useTheme } from '../../context/ThemeContext';
 import { useManhwa } from '../../context/ManhwaContext';
 import { PlatformSection } from '../../types/manhwa';
-import { GlobalSearch } from './GlobalSearch';
 
 interface NavbarProps {
   onOpenThemeStudio: () => void;
@@ -22,11 +21,10 @@ export function Navbar({ onOpenThemeStudio }: NavbarProps) {
   const { resolvedTheme, setThemeMode } = useTheme();
   const { activeSection, setActiveSection } = useManhwa();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
 
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur-md dark:border-slate-800 dark:bg-[#0B0D10]/95">
-      <div className="mx-auto flex max-w-7xl items-center justify-between gap-6 px-4 py-3 sm:px-6">
+      <div className="mx-auto flex max-w-7xl items-center justify-between gap-8 px-4 py-3 sm:px-6">
         {/* Zone 1: promiseme.com Wordmark */}
         <button
           type="button"
@@ -70,26 +68,8 @@ export function Navbar({ onOpenThemeStudio }: NavbarProps) {
           })}
         </nav>
 
-        {/* Global search (inline on wide screens) */}
-        <div className="hidden min-w-0 max-w-xs flex-1 xl:block">
-          <GlobalSearch enableShortcut />
-        </div>
-
         {/* Zone 3: Theme/Color controls & Primary Upload CTA */}
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setSearchOpen((v) => !v);
-              setMobileOpen(false);
-            }}
-            aria-label={searchOpen ? 'Close search' : 'Open search'}
-            aria-expanded={searchOpen}
-            className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 xl:hidden"
-          >
-            {searchOpen ? <X className="h-4 w-4" /> : <Search className="h-4 w-4" />}
-          </button>
-
           <button
             type="button"
             onClick={() =>
@@ -126,10 +106,7 @@ export function Navbar({ onOpenThemeStudio }: NavbarProps) {
 
           <button
             type="button"
-            onClick={() => {
-              setMobileOpen((v) => !v);
-              setSearchOpen(false);
-            }}
+            onClick={() => setMobileOpen((v) => !v)}
             aria-label={mobileOpen ? 'Close menu' : 'Open menu'}
             aria-expanded={mobileOpen}
             className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 md:hidden"
@@ -138,14 +115,6 @@ export function Navbar({ onOpenThemeStudio }: NavbarProps) {
           </button>
         </div>
       </div>
-
-      {searchOpen && (
-        <div className="border-t border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-[#0B0D10] sm:px-6 xl:hidden">
-          <div className="mx-auto max-w-7xl">
-            <GlobalSearch autoFocus onDone={() => setSearchOpen(false)} />
-          </div>
-        </div>
-      )}
 
       {mobileOpen && (
         <div className="border-t border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-[#0B0D10] md:hidden">

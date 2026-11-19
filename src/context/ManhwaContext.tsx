@@ -3,12 +3,14 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from 'react';
 import {
   AboutProfile,
   AiMessage,
   CommunityChatMsg,
+  EpisodeComment,
   EpisodeFormat,
   ManhwaCharacter,
   ManhwaEpisode,
@@ -21,13 +23,16 @@ import {
   SocialHandle,
   VoiceSourceType,
   VoiceTrack,
+  VoteDirection,
 } from '../types/manhwa';
 import { ToastItem } from '../types';
 import {
   loadAboutProfile,
   loadAiMessages,
   loadCharacters,
+  loadEpisodeComments,
   loadLiveChat,
+  loadLocalVoteMap,
   loadReaderHandle,
   loadRedditPosts,
   loadSeries,
@@ -35,7 +40,9 @@ import {
   persistAboutProfile,
   persistAiMessages,
   persistCharacters,
+  persistEpisodeComments,
   persistLiveChat,
+  persistLocalVoteMap,
   persistReaderHandle,
   persistRedditPosts,
   persistSeries,
@@ -44,13 +51,35 @@ import {
 } from '../services/manhwaStorage';
 import { saveMediaBlob } from '../services/mediaDb';
 import {
+  fetchGlobalState,
+  postGlobalAction,
+  subscribeGlobalSync,
+} from '../services/manhwaSync';
+import {
+  applyLocalVotesToPosts,
   applyVote,
   buildCatalogContextSummary,
   extractMentionedSeriesIds,
   findManhwaMatchesAndAnswer,
   insertNestedReply,
+  mergeEpisodeIntoSeries,
   updateCommentVote,
+  upsertById,
 } from '../utils/manhwaLogic';
+
+function findCommentVote(
+  comments: RedditComment[],
+  commentId: string
+): VoteDirection {
+  for (const c of comments) {
+    if (c.id === commentId) return c.userVote;
+    if (c.replies.length > 0) {
+      const nested = findCommentVote(c.replies, commentId);
+      if (nested !== 0) return nested;
+    }
+  }
+  return 0;
+}
 
 interface ManhwaContextValue {
   activeSection: PlatformSection;
@@ -59,6 +88,8 @@ interface ManhwaContextValue {
   setSearchQuery: (q: string) => void;
   readerHandle: string;
   setReaderHandle: (handle: string) => void;
+  globalSyncConnected: boolean;
+  onlineUsers: number;
 
   seriesList: ManhwaSeries[];
   selectedSeriesId: string;
@@ -87,6 +118,9 @@ interface ManhwaContextValue {
   }) => Promise<void>;
   likeEpisode: (seriesId: string, episodeId: string) => void;
   likeSeries: (seriesId: string) => void;
+
+  episodeComments: EpisodeComment[];
+  addEpisodeComment: (seriesId: string, episodeId: string, body: string) => void;
 
   characters: ManhwaCharacter[];
   selectedCharacterSeriesId: 'all' | string;
@@ -181,6 +215,10 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
   const [readerHandle, setReaderHandleState] = useState<string>(() =>
     loadReaderHandle()
   );
+  const [globalSyncConnected, setGlobalSyncConnected] = useState(false);
+  const [onlineUsers, setOnlineUsers] = useState(1);
+
+  const localVoteMapRef = useRef<Record<string, VoteDirection>>(loadLocalVoteMap());
 
   const [seriesList, setSeriesList] = useState<ManhwaSeries[]>(() => loadSeries());
   const [selectedSeriesId, setSelectedSeriesId] = useState<string>(
@@ -188,6 +226,10 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
   );
   const [selectedEpisodeId, setSelectedEpisodeId] = useState<string>(
     () => loadSeries()[0]?.episodes[0]?.id || 'ep_eclipse_1'
+  );
+
+  const [episodeComments, setEpisodeComments] = useState<EpisodeComment[]>(() =>
+    loadEpisodeComments()
   );
 
   const [characters, setCharacters] = useState<ManhwaCharacter[]>(() =>
@@ -199,7 +241,7 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
 
   const [voices, setVoices] = useState<VoiceTrack[]>(() => loadVoices());
   const [redditPosts, setRedditPosts] = useState<RedditPost[]>(() =>
-    loadRedditPosts()
+    applyLocalVotesToPosts(loadRedditPosts(), localVoteMapRef.current)
   );
   const [liveChatMessages, setLiveChatMessages] = useState<CommunityChatMsg[]>(
     () => loadLiveChat()
@@ -220,6 +262,10 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     persistSeries(seriesList);
   }, [seriesList]);
+
+  useEffect(() => {
+    persistEpisodeComments(episodeComments);
+  }, [episodeComments]);
 
   useEffect(() => {
     persistCharacters(characters);
@@ -245,6 +291,20 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
     persistAboutProfile(aboutProfile);
   }, [aboutProfile]);
 
+  const hydrateFromServer = useCallback(async () => {
+    const snapshot = await fetchGlobalState();
+    if (!snapshot) return;
+    setSeriesList(snapshot.seriesList);
+    setCharacters(snapshot.characters);
+    setVoices(snapshot.voices);
+    setRedditPosts(
+      applyLocalVotesToPosts(snapshot.redditPosts, localVoteMapRef.current)
+    );
+    setLiveChatMessages(snapshot.liveChatMessages);
+    setEpisodeComments(snapshot.episodeComments);
+    setAboutProfile(snapshot.aboutProfile);
+  }, []);
+
   useEffect(() => {
     fetch('/api/health')
       .then((res) => (res.ok ? res.json() : null))
@@ -256,7 +316,77 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
       .catch(() => {
         setAiServerMode('local-finder');
       });
-  }, []);
+
+    void hydrateFromServer();
+
+    const unsubscribe = subscribeGlobalSync({
+      onStatusChange: (connected) => setGlobalSyncConnected(connected),
+      onReconnect: () => {
+        void hydrateFromServer();
+      },
+      onEvent: (event) => {
+        switch (event.type) {
+          case 'connected':
+          case 'presence:count':
+            setOnlineUsers(Math.max(1, event.onlineCount));
+            break;
+          case 'series:created':
+            setSeriesList((prev) => upsertById(prev, event.series, true));
+            break;
+          case 'series:updated':
+            setSeriesList((prev) => upsertById(prev, event.series, false));
+            break;
+          case 'episode:created':
+            setSeriesList((prev) =>
+              mergeEpisodeIntoSeries(prev, event.seriesId, event.episode)
+            );
+            break;
+          case 'character:created':
+          case 'character:updated':
+            setCharacters((prev) => upsertById(prev, event.character, true));
+            break;
+          case 'character:deleted':
+            setCharacters((prev) => prev.filter((c) => c.id !== event.id));
+            break;
+          case 'voice:created':
+            setVoices((prev) => upsertById(prev, event.voice, true));
+            break;
+          case 'voice:deleted':
+            setVoices((prev) => prev.filter((v) => v.id !== event.id));
+            break;
+          case 'episodeComment:created':
+            setEpisodeComments((prev) => upsertById(prev, event.comment, true));
+            break;
+          case 'post:created':
+            setRedditPosts((prev) =>
+              applyLocalVotesToPosts(
+                upsertById(prev, event.post, true),
+                localVoteMapRef.current
+              )
+            );
+            break;
+          case 'post:updated':
+            setRedditPosts((prev) =>
+              applyLocalVotesToPosts(
+                upsertById(prev, event.post, false),
+                localVoteMapRef.current
+              )
+            );
+            break;
+          case 'chat:created':
+            setLiveChatMessages((prev) => upsertById(prev, event.message, false));
+            break;
+          case 'about:updated':
+            setAboutProfile(event.aboutProfile);
+            break;
+        }
+      },
+    });
+
+    return () => {
+      unsubscribe();
+    };
+  }, [hydrateFromServer]);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -290,6 +420,7 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
       setSelectedSeriesId(seriesId);
       setSelectedEpisodeId(episodeId || series.episodes[0]?.id || '');
       setActiveSection('reader');
+      void postGlobalAction(`/api/series/${encodeURIComponent(seriesId)}/view`, 'POST');
     },
     [seriesList]
   );
@@ -298,6 +429,7 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
     setSelectedSeriesId(seriesId);
     setSelectedEpisodeId(episodeId);
     setActiveSection('reader');
+    void postGlobalAction(`/api/series/${encodeURIComponent(seriesId)}/view`, 'POST');
   }, []);
 
   const openCharactersForSeries = useCallback((seriesId: string) => {
@@ -318,8 +450,12 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
       pdfFile: File | null;
       voiceTrackId?: string;
     }) => {
-      const seriesId = `series_${Date.now().toString(36)}`;
-      const epId = `ep_${Date.now().toString(36)}`;
+      const seriesId = `series_${Date.now().toString(36)}_${Math.random()
+        .toString(36)
+        .slice(2, 5)}`;
+      const epId = `ep_${Date.now().toString(36)}_${Math.random()
+        .toString(36)
+        .slice(2, 5)}`;
 
       const coverRef = input.coverFile
         ? await saveMediaBlob(input.coverFile, 'cover')
@@ -365,15 +501,18 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
         episodes: [episode],
       };
 
-      setSeriesList((prev) => [newSeries, ...prev]);
+      setSeriesList((prev) => upsertById(prev, newSeries, true));
       setSelectedSeriesId(seriesId);
       setSelectedEpisodeId(epId);
       setSelectedCharacterSeriesId(seriesId);
       setActiveSection('reader');
+
+      void postGlobalAction('/api/series', 'POST', { series: newSeries });
+
       addToast({
         type: 'success',
-        title: 'Manhwa published!',
-        message: `${newSeries.title} (${input.format.toUpperCase()}) is live.`,
+        title: 'Manhwa published globally!',
+        message: `${newSeries.title} (${input.format.toUpperCase()}) is live for all readers.`,
       });
     },
     [readerHandle, addToast]
@@ -388,7 +527,9 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
       pdfFile: File | null;
       voiceTrackId?: string;
     }) => {
-      const epId = `ep_${Date.now().toString(36)}`;
+      const epId = `ep_${Date.now().toString(36)}_${Math.random()
+        .toString(36)
+        .slice(2, 5)}`;
       const pageImageRefs: string[] = [];
       if (input.format === 'images') {
         for (const f of input.imageFiles) {
@@ -400,35 +541,39 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
           ? await saveMediaBlob(input.pdfFile, 'pdf')
           : undefined;
 
-      setSeriesList((prev) =>
-        prev.map((s) => {
-          if (s.id !== input.seriesId) return s;
-          const nextNum = s.episodes.length + 1;
-          const ep: ManhwaEpisode = {
-            id: epId,
-            seriesId: s.id,
-            number: nextNum,
-            title: input.episodeTitle.trim(),
-            format: input.format,
-            pageImageRefs,
-            pdfRef,
-            pdfFileName: input.pdfFile?.name,
-            voiceTrackId: input.voiceTrackId || undefined,
-            likes: 1,
-            publishedAt: new Date().toISOString(),
-          };
-          return { ...s, episodes: [...s.episodes, ep] };
-        })
-      );
+      const parent = seriesList.find((s) => s.id === input.seriesId);
+      const nextNum = (parent?.episodes.length || 0) + 1;
+      const ep: ManhwaEpisode = {
+        id: epId,
+        seriesId: input.seriesId,
+        number: nextNum,
+        title: input.episodeTitle.trim(),
+        format: input.format,
+        pageImageRefs,
+        pdfRef,
+        pdfFileName: input.pdfFile?.name,
+        voiceTrackId: input.voiceTrackId || undefined,
+        likes: 1,
+        publishedAt: new Date().toISOString(),
+      };
+
+      setSeriesList((prev) => mergeEpisodeIntoSeries(prev, input.seriesId, ep));
       setSelectedSeriesId(input.seriesId);
       setSelectedEpisodeId(epId);
       setActiveSection('reader');
+
+      void postGlobalAction(
+        `/api/series/${encodeURIComponent(input.seriesId)}/episodes`,
+        'POST',
+        { episode: ep }
+      );
+
       addToast({
         type: 'success',
-        title: 'New episode uploaded!',
+        title: 'New episode published globally!',
       });
     },
-    [addToast]
+    [seriesList, addToast]
   );
 
   const likeEpisode = useCallback((seriesId: string, episodeId: string) => {
@@ -445,13 +590,43 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
           : s
       )
     );
+    void postGlobalAction(
+      `/api/series/${encodeURIComponent(seriesId)}/episodes/${encodeURIComponent(episodeId)}/like`,
+      'POST'
+    );
   }, []);
 
   const likeSeries = useCallback((seriesId: string) => {
     setSeriesList((prev) =>
       prev.map((s) => (s.id === seriesId ? { ...s, likes: s.likes + 1 } : s))
     );
+    void postGlobalAction(`/api/series/${encodeURIComponent(seriesId)}/like`, 'POST');
   }, []);
+
+  const addEpisodeComment = useCallback(
+    (seriesId: string, episodeId: string, body: string) => {
+      const trimmed = body.trim();
+      if (!trimmed) return;
+      const comment: EpisodeComment = {
+        id: `epcom_${Date.now().toString(36)}_${Math.random()
+          .toString(36)
+          .slice(2, 5)}`,
+        seriesId,
+        episodeId,
+        author: readerHandle,
+        body: trimmed,
+        createdAt: new Date().toISOString(),
+      };
+      setEpisodeComments((prev) => upsertById(prev, comment, true));
+      void postGlobalAction(
+        `/api/episodes/${encodeURIComponent(episodeId)}/comments`,
+        'POST',
+        { comment }
+      );
+      addToast({ type: 'success', title: 'Comment posted for all readers' });
+    },
+    [readerHandle, addToast]
+  );
 
   const addCharacter = useCallback(
     async (input: {
@@ -471,7 +646,9 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
         : parentSeries?.coverRef;
 
       const next: ManhwaCharacter = {
-        id: `char_${Date.now().toString(36)}`,
+        id: `char_${Date.now().toString(36)}_${Math.random()
+          .toString(36)
+          .slice(2, 5)}`,
         seriesId: input.seriesId,
         name: input.name.trim(),
         role: input.role.trim() || 'Main Character',
@@ -483,7 +660,8 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
         backstory: input.backstory.trim(),
         createdAt: new Date().toISOString(),
       };
-      setCharacters((prev) => [next, ...prev]);
+      setCharacters((prev) => upsertById(prev, next, true));
+      void postGlobalAction('/api/characters', 'POST', { character: next });
       addToast({
         type: 'success',
         title: `Character "${next.name}" added`,
@@ -513,10 +691,11 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
         ? await saveMediaBlob(input.avatarFile, 'character')
         : undefined;
 
+      let updatedChar: ManhwaCharacter | null = null;
       setCharacters((prev) =>
         prev.map((c) => {
           if (c.id !== id) return c;
-          return {
+          updatedChar = {
             ...c,
             seriesId: input.seriesId,
             name: input.name.trim(),
@@ -528,8 +707,18 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
             description: input.description.trim(),
             backstory: input.backstory.trim(),
           };
+          return updatedChar;
         })
       );
+
+      if (updatedChar) {
+        void postGlobalAction(
+          `/api/characters/${encodeURIComponent(id)}`,
+          'PUT',
+          { character: updatedChar }
+        );
+      }
+
       addToast({
         type: 'success',
         title: `Character "${input.name.trim()}" updated`,
@@ -541,6 +730,7 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
   const deleteCharacter = useCallback(
     (id: string) => {
       setCharacters((prev) => prev.filter((c) => c.id !== id));
+      void postGlobalAction(`/api/characters/${encodeURIComponent(id)}`, 'DELETE');
       addToast({ type: 'info', title: 'Character deleted' });
     },
     [addToast]
@@ -558,7 +748,9 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
     }) => {
       const audioRef = await saveMediaBlob(input.file, 'voice');
       const track: VoiceTrack = {
-        id: `voice_${Date.now().toString(36)}`,
+        id: `voice_${Date.now().toString(36)}_${Math.random()
+          .toString(36)
+          .slice(2, 5)}`,
         title: input.title.trim(),
         speaker: input.speaker.trim() || readerHandle,
         mood: input.mood.trim() || 'Expressive',
@@ -568,10 +760,11 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
         linkedEpisodeTitle: input.linkedEpisodeTitle || undefined,
         createdAt: new Date().toISOString(),
       };
-      setVoices((prev) => [track, ...prev]);
+      setVoices((prev) => upsertById(prev, track, true));
+      void postGlobalAction('/api/voices', 'POST', { voice: track });
       addToast({
         type: 'success',
-        title: 'Voice track added',
+        title: 'Voice track published globally',
         message: track.title,
       });
       return track;
@@ -591,7 +784,9 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
       linkedEpisodeTitle?: string;
     }) => {
       const track: VoiceTrack = {
-        id: `voice_${Date.now().toString(36)}`,
+        id: `voice_${Date.now().toString(36)}_${Math.random()
+          .toString(36)
+          .slice(2, 5)}`,
         title: input.title.trim(),
         speaker: input.speaker.trim() || 'AI Voice Cue',
         mood: input.mood.trim() || 'Dramatic',
@@ -603,10 +798,11 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
         linkedEpisodeTitle: input.linkedEpisodeTitle || undefined,
         createdAt: new Date().toISOString(),
       };
-      setVoices((prev) => [track, ...prev]);
+      setVoices((prev) => upsertById(prev, track, true));
+      void postGlobalAction('/api/voices', 'POST', { voice: track });
       addToast({
         type: 'success',
-        title: 'Voice cue saved',
+        title: 'Voice cue shared globally',
         message: track.title,
       });
       return track;
@@ -617,6 +813,7 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
   const deleteVoice = useCallback(
     (id: string) => {
       setVoices((prev) => prev.filter((v) => v.id !== id));
+      void postGlobalAction(`/api/voices/${encodeURIComponent(id)}`, 'DELETE');
       addToast({ type: 'info', title: 'Voice track removed' });
     },
     [addToast]
@@ -632,8 +829,11 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
       const imageRef = input.imageFile
         ? await saveMediaBlob(input.imageFile, 'post')
         : undefined;
+      const postId = `post_${Date.now().toString(36)}_${Math.random()
+        .toString(36)
+        .slice(2, 5)}`;
       const newPost: RedditPost = {
-        id: `post_${Date.now().toString(36)}`,
+        id: postId,
         channel: input.channel,
         author: readerHandle,
         title: input.title.trim(),
@@ -644,30 +844,50 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
         createdAt: new Date().toISOString(),
         comments: [],
       };
-      setRedditPosts((prev) => [newPost, ...prev]);
+      localVoteMapRef.current = { ...localVoteMapRef.current, [postId]: 1 };
+      persistLocalVoteMap(localVoteMapRef.current);
+
+      setRedditPosts((prev) => upsertById(prev, newPost, true));
+      void postGlobalAction('/api/posts', 'POST', { post: newPost });
       addToast({
         type: 'success',
-        title: `Posted to ${input.channel}`,
+        title: `Posted globally to ${input.channel}`,
       });
     },
     [readerHandle, addToast]
   );
 
   const voteRedditPost = useCallback((postId: string, dir: 1 | -1) => {
+    let deltaToSend = 0;
     setRedditPosts((prev) =>
       prev.map((p) => {
         if (p.id !== postId) return p;
-        return { ...p, ...applyVote(p.score, p.userVote, dir) };
+        const next = applyVote(p.score, p.userVote, dir);
+        deltaToSend = next.score - p.score;
+        localVoteMapRef.current = {
+          ...localVoteMapRef.current,
+          [postId]: next.userVote,
+        };
+        persistLocalVoteMap(localVoteMapRef.current);
+        return { ...p, ...next };
       })
     );
+    if (deltaToSend !== 0) {
+      void postGlobalAction(
+        `/api/posts/${encodeURIComponent(postId)}/vote`,
+        'POST',
+        { delta: deltaToSend }
+      );
+    }
   }, []);
 
   const addRedditComment = useCallback(
     (postId: string, body: string, parentCommentId?: string) => {
+      const commentId = `com_${Date.now().toString(36)}_${Math.random()
+        .toString(36)
+        .slice(2, 5)}`;
       const newComment: RedditComment = {
-        id: `com_${Date.now().toString(36)}_${Math.random()
-          .toString(36)
-          .slice(2, 5)}`,
+        id: commentId,
         author: readerHandle,
         body: body.trim(),
         score: 1,
@@ -675,6 +895,9 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
         createdAt: new Date().toISOString(),
         replies: [],
       };
+      localVoteMapRef.current = { ...localVoteMapRef.current, [commentId]: 1 };
+      persistLocalVoteMap(localVoteMapRef.current);
+
       setRedditPosts((prev) =>
         prev.map((p) => {
           if (p.id !== postId) return p;
@@ -687,19 +910,40 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
           };
         })
       );
+
+      void postGlobalAction(
+        `/api/posts/${encodeURIComponent(postId)}/comments`,
+        'POST',
+        { comment: newComment, parentCommentId }
+      );
     },
     [readerHandle]
   );
 
   const voteRedditComment = useCallback(
     (postId: string, commentId: string, dir: 1 | -1) => {
+      let deltaToSend = 0;
       setRedditPosts((prev) =>
-        prev.map((p) =>
-          p.id === postId
-            ? { ...p, comments: updateCommentVote(p.comments, commentId, dir) }
-            : p
-        )
+        prev.map((p) => {
+          if (p.id !== postId) return p;
+          const prevVote = findCommentVote(p.comments, commentId);
+          const nextVote: VoteDirection = prevVote === dir ? 0 : dir;
+          deltaToSend = nextVote - prevVote;
+          localVoteMapRef.current = {
+            ...localVoteMapRef.current,
+            [commentId]: nextVote,
+          };
+          persistLocalVoteMap(localVoteMapRef.current);
+          return { ...p, comments: updateCommentVote(p.comments, commentId, dir) };
+        })
       );
+      if (deltaToSend !== 0) {
+        void postGlobalAction(
+          `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}/vote`,
+          'POST',
+          { delta: deltaToSend }
+        );
+      }
     },
     []
   );
@@ -709,13 +953,16 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
       const trimmed = text.trim();
       if (!trimmed) return;
       const msg: CommunityChatMsg = {
-        id: `chat_${Date.now().toString(36)}`,
+        id: `chat_${Date.now().toString(36)}_${Math.random()
+          .toString(36)
+          .slice(2, 5)}`,
         channel,
         author: readerHandle,
         text: trimmed,
         createdAt: new Date().toISOString(),
       };
-      setLiveChatMessages((prev) => [...prev, msg]);
+      setLiveChatMessages((prev) => upsertById(prev, msg, false));
+      void postGlobalAction('/api/chat-messages', 'POST', { message: msg });
     },
     [readerHandle]
   );
@@ -760,7 +1007,6 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
 
         const contentType = res.headers.get('content-type') || '';
         if (!contentType.includes('application/json')) {
-          // Static hosting (e.g. Netlify without backend route) -> use local catalog finder cleanly
           const local = findManhwaMatchesAndAnswer(trimmed, seriesList, characters);
           setAiServerMode('local-finder');
           setAiMessages((prev) => [
@@ -808,7 +1054,6 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
           return;
         }
 
-        // Server responded with local-finder because GEMINI_API_KEY is not configured
         setAiServerMode('local-finder');
         const local = findManhwaMatchesAndAnswer(trimmed, seriesList, characters);
         setAiMessages((prev) => [
@@ -825,7 +1070,7 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
       } catch (err: unknown) {
         const msg =
           err instanceof Error && err.name === 'AbortError'
-            ? 'AI request timed out after 20 seconds. Please try again.'
+            ? 'AI request timed out after 35 seconds. Please try again.'
             : err instanceof Error
               ? err.message
               : 'Unable to reach AI service right now.';
@@ -873,6 +1118,7 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
   const updateAboutInfo = useCallback(
     (patch: Partial<AboutProfile>) => {
       setAboutProfile((prev) => ({ ...prev, ...patch }));
+      void postGlobalAction('/api/about', 'PUT', { patch });
       addToast({ type: 'success', title: 'About section updated' });
     },
     [addToast]
@@ -882,6 +1128,9 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
     async (file: File) => {
       const ref = await saveMediaBlob(file, 'avatar');
       setAboutProfile((prev) => ({ ...prev, founderAvatarRef: ref }));
+      void postGlobalAction('/api/about', 'PUT', {
+        patch: { founderAvatarRef: ref },
+      });
       addToast({ type: 'success', title: 'Owner photo updated' });
     },
     [addToast]
@@ -895,8 +1144,9 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
       };
       setAboutProfile((prev) => ({
         ...prev,
-        socialHandles: [...prev.socialHandles, item],
+        socialHandles: upsertById(prev.socialHandles, item, false),
       }));
+      void postGlobalAction('/api/about/social', 'POST', { handle: item });
       addToast({
         type: 'success',
         title: `${handle.platform} handle added`,
@@ -911,6 +1161,7 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         socialHandles: prev.socialHandles.filter((h) => h.id !== id),
       }));
+      void postGlobalAction(`/api/about/social/${encodeURIComponent(id)}`, 'DELETE');
       addToast({ type: 'info', title: 'Social handle removed' });
     },
     [addToast]
@@ -925,6 +1176,8 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
         setSearchQuery,
         readerHandle,
         setReaderHandle,
+        globalSyncConnected,
+        onlineUsers,
         seriesList,
         selectedSeriesId,
         selectedEpisodeId,
@@ -934,6 +1187,8 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
         addEpisodeToSeries,
         likeEpisode,
         likeSeries,
+        episodeComments,
+        addEpisodeComment,
         characters,
         selectedCharacterSeriesId,
         setSelectedCharacterSeriesId,

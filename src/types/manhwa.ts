@@ -149,6 +149,43 @@ export interface AiMessage {
   createdAt: string;
 }
 
+export interface EpisodeComment {
+  id: string;
+  seriesId: string;
+  episodeId: string;
+  author: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface GlobalStateSnapshot {
+  seriesList: ManhwaSeries[];
+  characters: ManhwaCharacter[];
+  voices: VoiceTrack[];
+  redditPosts: RedditPost[];
+  liveChatMessages: CommunityChatMsg[];
+  episodeComments: EpisodeComment[];
+  aboutProfile: AboutProfile;
+  updatedAt: string;
+}
+
+export type GlobalSyncEvent =
+  | { type: 'connected'; onlineCount: number }
+  | { type: 'presence:count'; onlineCount: number }
+  | { type: 'series:created'; series: ManhwaSeries }
+  | { type: 'series:updated'; series: ManhwaSeries }
+  | { type: 'episode:created'; seriesId: string; episode: ManhwaEpisode }
+  | { type: 'character:created'; character: ManhwaCharacter }
+  | { type: 'character:updated'; character: ManhwaCharacter }
+  | { type: 'character:deleted'; id: string }
+  | { type: 'voice:created'; voice: VoiceTrack }
+  | { type: 'voice:deleted'; id: string }
+  | { type: 'episodeComment:created'; comment: EpisodeComment }
+  | { type: 'post:created'; post: RedditPost }
+  | { type: 'post:updated'; post: RedditPost }
+  | { type: 'chat:created'; message: CommunityChatMsg }
+  | { type: 'about:updated'; aboutProfile: AboutProfile };
+
 export type PlatformSection =
   | 'originals'
   | 'reader'

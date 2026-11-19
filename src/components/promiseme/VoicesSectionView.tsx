@@ -177,6 +177,7 @@ export function VoicesSectionView() {
   const [ttsText, setTtsText] = useState('');
   const [ttsRate, setTtsRate] = useState(1.0);
   const [ttsPitch, setTtsPitch] = useState(1.0);
+  const [saving, setSaving] = useState(false);
 
   async function startRecording() {
     try {
@@ -218,6 +219,7 @@ export function VoicesSectionView() {
 
   async function handleSaveVoice(e: React.FormEvent) {
     e.preventDefault();
+    if (saving) return;
     if (!title.trim()) {
       addToast({ type: 'error', title: 'Enter a title for this voice track' });
       return;
@@ -228,16 +230,21 @@ export function VoicesSectionView() {
         addToast({ type: 'error', title: 'Choose an audio file to upload' });
         return;
       }
-      await addUploadedVoice({
-        title,
-        speaker,
-        mood,
-        file: audioFile,
-        sourceType: 'upload',
-        linkedSeriesId: linkedSeriesId || undefined,
-      });
-      setTitle('');
-      setAudioFile(null);
+      setSaving(true);
+      try {
+        await addUploadedVoice({
+          title,
+          speaker,
+          mood,
+          file: audioFile,
+          sourceType: 'upload',
+          linkedSeriesId: linkedSeriesId || undefined,
+        });
+        setTitle('');
+        setAudioFile(null);
+      } finally {
+        setSaving(false);
+      }
       return;
     }
 
@@ -249,16 +256,21 @@ export function VoicesSectionView() {
       const file = new File([recordedBlob], `recording_${Date.now()}.webm`, {
         type: 'audio/webm',
       });
-      await addUploadedVoice({
-        title,
-        speaker,
-        mood,
-        file,
-        sourceType: 'recorded',
-        linkedSeriesId: linkedSeriesId || undefined,
-      });
-      setTitle('');
-      setRecordedBlob(null);
+      setSaving(true);
+      try {
+        await addUploadedVoice({
+          title,
+          speaker,
+          mood,
+          file,
+          sourceType: 'recorded',
+          linkedSeriesId: linkedSeriesId || undefined,
+        });
+        setTitle('');
+        setRecordedBlob(null);
+      } finally {
+        setSaving(false);
+      }
       return;
     }
 
@@ -488,14 +500,17 @@ export function VoicesSectionView() {
 
             <button
               type="submit"
-              className="inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold accent-bg"
+              disabled={saving}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold accent-bg disabled:opacity-50"
             >
               {mode === 'upload' ? (
                 <Upload className="h-4 w-4" />
               ) : (
                 <Volume2 className="h-4 w-4" />
               )}
-              <span>Save Voice to Library</span>
+              <span>
+                {saving ? 'Uploading Voice Globally...' : 'Save Voice to Library'}
+              </span>
             </button>
           </form>
         </section>

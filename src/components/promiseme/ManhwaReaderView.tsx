@@ -6,10 +6,12 @@ import {
   Download,
   FileText,
   Heart,
+  MessageSquare,
   Mic,
   Pause,
   Play,
   Plus,
+  Send,
   Users,
   Volume2,
 } from 'lucide-react';
@@ -125,10 +127,14 @@ export function ManhwaReaderView() {
     setActiveSection,
     likeEpisode,
     voices,
+    episodeComments,
+    addEpisodeComment,
+    readerHandle,
   } = useManhwa();
 
   const [readerWidth, setReaderWidth] = useState<'standard' | 'wide'>('standard');
   const [readerBg, setReaderBg] = useState<'white' | 'dark'>('dark');
+  const [commentDraft, setCommentDraft] = useState('');
 
   const series =
     seriesList.find((s) => s.id === selectedSeriesId) || seriesList[0];
@@ -363,6 +369,86 @@ export function ManhwaReaderView() {
             </button>
           </div>
         </div>
+
+        {/* Global Episode Comments */}
+        <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
+            <div className="flex items-center gap-2">
+              <MessageSquare className="h-4 w-4 accent-text" />
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                Episode Comments (
+                {episodeComments.filter((c) => c.episodeId === episode.id).length}
+                )
+              </h2>
+            </div>
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              Visible to all readers · Posting as{' '}
+              <strong className="font-mono text-slate-800 dark:text-slate-200">
+                {readerHandle}
+              </strong>
+            </span>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!commentDraft.trim()) return;
+              addEpisodeComment(series.id, episode.id, commentDraft);
+              setCommentDraft('');
+            }}
+            className="mt-4 flex gap-2"
+          >
+            <label htmlFor="episode-comment-input" className="sr-only">
+              Write a comment for this episode
+            </label>
+            <input
+              id="episode-comment-input"
+              type="text"
+              value={commentDraft}
+              onChange={(e) => setCommentDraft(e.target.value)}
+              placeholder={`Write a public comment on ${episode.title}...`}
+              className="flex-1 rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+            <button
+              type="submit"
+              disabled={!commentDraft.trim()}
+              className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-bold accent-bg disabled:opacity-50"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>Post</span>
+            </button>
+          </form>
+
+          <div className="mt-4 space-y-3">
+            {episodeComments.filter((c) => c.episodeId === episode.id).length ===
+            0 ? (
+              <p className="py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                No comments on this chapter yet — share your reaction for everyone!
+              </p>
+            ) : (
+              episodeComments
+                .filter((c) => c.episodeId === episode.id)
+                .map((c) => (
+                  <article
+                    key={c.id}
+                    className="rounded-xl border border-slate-100 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950"
+                  >
+                    <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                      <span className="font-bold text-slate-800 dark:text-slate-200">
+                        {c.author}
+                      </span>
+                      <span className="tabular-nums">
+                        {new Date(c.createdAt).toLocaleDateString()}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-sm leading-relaxed text-slate-800 dark:text-slate-200">
+                      {c.body}
+                    </p>
+                  </article>
+                ))
+            )}
+          </div>
+        </section>
       </div>
     </div>
   );

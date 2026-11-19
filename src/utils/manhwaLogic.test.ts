@@ -1,14 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyLocalVotesToPosts,
   applyVote,
   countTotalComments,
   filterCharacters,
   filterSeries,
   findManhwaMatchesAndAnswer,
   insertNestedReply,
+  mergeEpisodeIntoSeries,
   sortRedditPosts,
   updateCommentVote,
+  upsertById,
   validateCharacterInput,
   validateEpisodeUpload,
   validateSocialHandle,
@@ -251,4 +254,72 @@ test('character validation, filtering, and AI manhwa finder work reliably', () =
   );
   assert.ok(pdfGuide.reply.includes('PDF Manhwa Format'));
 });
+
+test('idempotent global sync mergers prevent duplicate entries and preserve local votes', () => {
+  const initial = [{ id: 'a', val: 1 }, { id: 'b', val: 2 }];
+  const deduped = upsertById(initial, { id: 'a', val: 99 }, true);
+  assert.equal(deduped.length, 2);
+  assert.equal(deduped[0].val, 99);
+
+  const appended = upsertById(deduped, { id: 'c', val: 3 }, true);
+  assert.equal(appended.length, 3);
+  assert.equal(appended[0].id, 'c');
+
+  const series: ManhwaSeries[] = [
+    {
+      id: 's1',
+      title: 'Eclipse',
+      creator: 'Studio',
+      genre: 'Fantasy',
+      synopsis: 'Story',
+      coverRef: '/c.jpg',
+      updateDay: 'MON',
+      views: 1,
+      likes: 1,
+      episodes: [],
+    },
+  ];
+  const ep = {
+    id: 'ep1',
+    seriesId: 's1',
+    number: 1,
+    title: 'Ep 1',
+    format: 'pdf' as const,
+    pageImageRefs: [],
+    pdfRef: '/api/media/pdf_1',
+    likes: 1,
+    publishedAt: '2026-11-19T00:00:00Z',
+  };
+  const mergedOnce = mergeEpisodeIntoSeries(series, 's1', ep);
+  const mergedTwice = mergeEpisodeIntoSeries(mergedOnce, 's1', ep);
+  assert.equal(mergedTwice[0].episodes.length, 1);
+
+  const remotePosts: RedditPost[] = [
+    {
+      id: 'post_1',
+      channel: 'r/promiseme',
+      author: 'u/a',
+      title: 'Global post',
+      body: 'Hello all',
+      score: 42,
+      userVote: 0,
+      createdAt: '2026-11-19T00:00:00Z',
+      comments: [
+        {
+          id: 'com_1',
+          author: 'u/b',
+          body: 'Global reply',
+          score: 5,
+          userVote: 0,
+          createdAt: '2026-11-19T00:00:00Z',
+          replies: [],
+        },
+      ],
+    },
+  ];
+  const hydrated = applyLocalVotesToPosts(remotePosts, { post_1: 1, com_1: -1 });
+  assert.equal(hydrated[0].userVote, 1);
+  assert.equal(hydrated[0].comments[0].userVote, -1);
+});
+
 
