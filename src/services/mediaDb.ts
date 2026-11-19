@@ -1,6 +1,7 @@
 const DB_NAME = 'promiseme_media_v1';
 const STORE_NAME = 'files';
 const DB_VERSION = 1;
+const SERVERLESS_SAFE_IMAGE_BYTES = 2.8 * 1024 * 1024;
 
 function openMediaDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -20,17 +21,60 @@ function openMediaDb(): Promise<IDBDatabase> {
   });
 }
 
+async function optimizeImageForUpload(blob: Blob): Promise<Blob> {
+  if (
+    typeof window === 'undefined' ||
+    typeof document === 'undefined' ||
+    !blob.type.startsWith('image/') ||
+    blob.size <= SERVERLESS_SAFE_IMAGE_BYTES
+  ) {
+    return blob;
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    const objUrl = URL.createObjectURL(blob);
+    img.onload = () => {
+      URL.revokeObjectURL(objUrl);
+      const maxWidth = 1600;
+      const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(blob);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob(
+        (compressed) => {
+          resolve(compressed && compressed.size < blob.size ? compressed : blob);
+        },
+        'image/jpeg',
+        0.88
+      );
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      resolve(blob);
+    };
+    img.src = objUrl;
+  });
+}
+
 async function uploadMediaToServer(blob: Blob, prefix: string): Promise<string | null> {
   if (typeof window === 'undefined' || typeof fetch === 'undefined') return null;
   try {
+    const prepared = await optimizeImageForUpload(blob);
     const res = await fetch(
       `/api/media?prefix=${encodeURIComponent(prefix)}`,
       {
         method: 'POST',
         headers: {
-          'Content-Type': blob.type || 'application/octet-stream',
+          'Content-Type': prepared.type || 'application/octet-stream',
         },
-        body: blob,
+        body: prepared,
       }
     );
     if (!res.ok) return null;
@@ -50,7 +94,7 @@ export async function saveMediaBlob(blob: Blob, prefix = 'media'): Promise<strin
     return serverUrl;
   }
 
-  // Fallback for pure static/offline mode: store in IndexedDB or Data URL
+  // Fallback for oversized assets (>4.5MB serverless limit) or pure static mode
   const id = `idb://${prefix}_${Date.now().toString(36)}_${Math.random()
     .toString(36)
     .slice(2, 7)}`;

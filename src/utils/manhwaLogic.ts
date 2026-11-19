@@ -447,4 +447,22 @@ export function applyLocalVotesToPosts(
   }));
 }
 
+export type SyncTransportMode = 'websocket' | 'polling' | 'offline';
+
+export function resolveSyncTransport(
+  health: { ok?: boolean; syncEnabled?: boolean; wsEnabled?: boolean } | null
+): SyncTransportMode {
+  if (!health || !health.ok || !health.syncEnabled) {
+    return 'offline';
+  }
+  return health.wsEnabled ? 'websocket' : 'polling';
+}
+
+export function normalizeVercelApiUrl(rawUrl?: string): string {
+  const url = (rawUrl || '/api').trim();
+  if (!url.startsWith('/api')) {
+    return url.startsWith('/') ? `/api${url}` : `/api/${url}`;
+  }
+  return url;
+}
 

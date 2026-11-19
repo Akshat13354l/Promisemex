@@ -9,6 +9,8 @@ import {
   findManhwaMatchesAndAnswer,
   insertNestedReply,
   mergeEpisodeIntoSeries,
+  normalizeVercelApiUrl,
+  resolveSyncTransport,
   sortRedditPosts,
   updateCommentVote,
   upsertById,
@@ -322,4 +324,21 @@ test('idempotent global sync mergers prevent duplicate entries and preserve loca
   assert.equal(hydrated[0].comments[0].userVote, -1);
 });
 
+test('sync transport selects websocket vs polling vs offline and normalizes Vercel API paths', () => {
+  assert.equal(
+    resolveSyncTransport({ ok: true, syncEnabled: true, wsEnabled: true }),
+    'websocket'
+  );
+  assert.equal(
+    resolveSyncTransport({ ok: true, syncEnabled: true, wsEnabled: false }),
+    'polling'
+  );
+  assert.equal(resolveSyncTransport({ ok: false }), 'offline');
+  assert.equal(resolveSyncTransport(null), 'offline');
+
+  assert.equal(normalizeVercelApiUrl('/api/health'), '/api/health');
+  assert.equal(normalizeVercelApiUrl('/state'), '/api/state');
+  assert.equal(normalizeVercelApiUrl('series/s1/view'), '/api/series/s1/view');
+  assert.equal(normalizeVercelApiUrl(''), '/api');
+});
 

@@ -306,20 +306,12 @@ export function ManhwaProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    fetch('/api/health')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { aiConfigured?: boolean } | null) => {
-        if (data?.aiConfigured) {
-          setAiServerMode('gemini');
-        }
-      })
-      .catch(() => {
-        setAiServerMode('local-finder');
-      });
-
     void hydrateFromServer();
 
     const unsubscribe = subscribeGlobalSync({
+      onHealthResolved: (health) => {
+        setAiServerMode(health?.aiConfigured ? 'gemini' : 'local-finder');
+      },
       onStatusChange: (connected) => setGlobalSyncConnected(connected),
       onReconnect: () => {
         void hydrateFromServer();
